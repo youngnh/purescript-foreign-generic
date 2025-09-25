@@ -13,7 +13,7 @@ import Data.List (List(..), (:))
 import Data.List as List
 import Data.Maybe (Maybe(..), maybe)
 import Data.Newtype (unwrap)
-import Data.Symbol (class IsSymbol, SProxy(..), reflectSymbol)
+import Data.Symbol (class IsSymbol, reflectSymbol)
 import Data.Traversable (sequence)
 import Foreign (F, Foreign, ForeignError(..), fail, readArray, readBoolean, readChar, readInt, readNumber, readString, unsafeToForeign)
 import Foreign.Generic.Internal (readObject)
@@ -22,11 +22,10 @@ import Foreign.NullOrUndefined (readNullOrUndefined, null)
 import Foreign.Object (Object)
 import Foreign.Object as Object
 import Prim.Row (class Cons, class Lacks)
-import Prim.RowList (class RowToList, Nil, Cons)
+import Prim.RowList (class RowToList, RowList, Nil, Cons)
 import Record as Record
 import Record.Builder (Builder)
 import Record.Builder as Builder
-import Type.Data.RowList (RLProxy(..))
 import Type.Proxy (Proxy(..))
 import Unsafe.Coerce (unsafeCoerce)
 
@@ -206,20 +205,22 @@ class EncodeWithOptions a where
   encodeWithOptions :: Options -> a -> Foreign
 
 instance decodeWithOptionsRecord :: (RowToList r rl, DecodeRecord r rl) => DecodeWithOptions (Record r) where
-  decodeWithOptions opts = map (flip Builder.build {}) <$> decodeRecordWithOptions (RLProxy :: RLProxy rl) opts
+  decodeWithOptions opts = map (flip Builder.build {}) <$> decodeRecordWithOptions (Proxy @rl) opts
 else instance decodeWithOptionsOther :: Decode a => DecodeWithOptions a where
   decodeWithOptions _ = decode
 
 instance encodeWithOptionsRecord :: (RowToList r rl, EncodeRecord r rl) => EncodeWithOptions (Record r) where
-  encodeWithOptions opts = unsafeToForeign <<< encodeRecordWithOptions (RLProxy :: RLProxy rl) opts
+  encodeWithOptions opts = unsafeToForeign <<< encodeRecordWithOptions (Proxy @rl) opts
 else instance encodeWithOptionsOther :: Encode a => EncodeWithOptions a where
   encodeWithOptions _ = encode
 
+class DecodeRecord :: Row Type -> RowList Type -> Constraint
 class DecodeRecord r rl | rl -> r where
-  decodeRecordWithOptions :: RLProxy rl -> Options -> Foreign -> F (Builder {} (Record r))
+  decodeRecordWithOptions :: Proxy rl -> Options -> Foreign -> F (Builder {} (Record r))
 
+class EncodeRecord :: Row Type -> RowList Type -> Constraint
 class EncodeRecord r rl | rl -> r where
-  encodeRecordWithOptions :: RLProxy rl -> Options -> Record r -> Object Foreign
+  encodeRecordWithOptions :: Proxy rl -> Options -> Record r -> Object Foreign
 
 instance decodeRecordNil :: DecodeRecord () Nil where
   decodeRecordWithOptions _ _ _ = pure identity
@@ -237,12 +238,12 @@ instance decodeRecordCons
     => DecodeRecord r (Cons l a rl_)
   where
     decodeRecordWithOptions _ opts f = do
-      builder <- decodeRecordWithOptions (RLProxy :: RLProxy rl_) opts f
-      let l = reflectSymbol (SProxy :: SProxy l)
+      builder <- decodeRecordWithOptions (Proxy @rl_) opts f
+      let l = reflectSymbol (Proxy @l)
           l_transformed = (opts.fieldTransform l)
       f_ <- index f l_transformed
       a <- mapExcept (lmap (map (ErrorAtProperty l_transformed))) (decodeWithOptions opts f_)
-      pure (builder >>> Builder.insert (SProxy :: SProxy l) a)
+      pure (builder >>> Builder.insert (Proxy @l) a)
 
 instance encodeRecordCons
     :: ( Cons l a r_ r
@@ -253,9 +254,9 @@ instance encodeRecordCons
     => EncodeRecord r (Cons l a rl_)
   where
     encodeRecordWithOptions _ opts rec =
-      let obj = encodeRecordWithOptions (RLProxy :: RLProxy rl_) opts (unsafeCoerce rec)
-          l = reflectSymbol (SProxy :: SProxy l)
-       in Object.insert (opts.fieldTransform l) (encodeWithOptions opts (Record.get (SProxy :: SProxy l) rec)) obj
+      let obj = encodeRecordWithOptions (Proxy @rl_) opts (unsafeCoerce rec)
+          l = reflectSymbol (Proxy @l)
+       in Object.insert (opts.fieldTransform l) (encodeWithOptions opts (Record.get (Proxy @l) rec)) obj
 
 class GenericDecode a where
   decodeOpts :: Options -> Foreign -> F a
@@ -276,81 +277,90 @@ class GenericCountArgs a where
   countArgs :: Proxy a -> Either a Int
 
 instance genericDecodeNoConstructors :: GenericDecode NoConstructors where
-  decodeOpts opts _ = fail (ForeignError "No constructors")
+  decodeOpts _opts _ = fail (ForeignError "No constructors")
 
 instance genericEncodeNoConstructors :: GenericEncode NoConstructors where
   encodeOpts opts a = encodeOpts opts a
 
-instance genericDecodeConstructor
-  :: (IsSymbol name, GenericDecodeArgs rep, GenericCountArgs rep)
-  => GenericDecode (Constructor name rep) where
+instance genericDecodeConstructor ::
+  ( IsSymbol name
+  , GenericDecodeArgs rep
+  , GenericCountArgs rep
+  ) =>
+  GenericDecode (Constructor name rep) where
   decodeOpts opts f =
-      if opts.unwrapSingleConstructors
-        then Constructor <$> readArguments f
-        else case opts.sumEncoding of
-               TaggedObject { tagFieldName, contentsFieldName, constructorTagTransform } -> do
-                 tag <- mapExcept (lmap (map (ErrorAtProperty tagFieldName))) do
-                   tag <- index f tagFieldName >>= readString
-                   let expected = constructorTagTransform ctorName
-                   unless (tag == expected) $
-                     fail (ForeignError ("Expected " <> show expected <> " tag"))
-                   pure tag
-                 args <- mapExcept (lmap (map (ErrorAtProperty contentsFieldName)))
-                           (index f contentsFieldName >>= readArguments)
-                 pure (Constructor args)
+    if opts.unwrapSingleConstructors then Constructor <$> readArguments f
+    else case opts.sumEncoding of
+      TaggedObject { tagFieldName, contentsFieldName, constructorTagTransform } -> do
+        _tag <- mapExcept (lmap (map (ErrorAtProperty tagFieldName))) do
+          tag <- index f tagFieldName >>= readString
+          let expected = constructorTagTransform ctorName
+          unless (tag == expected) $
+            fail (ForeignError ("Expected " <> show expected <> " tag"))
+          pure tag
+        args <- mapExcept (lmap (map (ErrorAtProperty contentsFieldName)))
+          (index f contentsFieldName >>= readArguments)
+        pure (Constructor args)
     where
-      ctorName = reflectSymbol (SProxy :: SProxy name)
+    ctorName = reflectSymbol (Proxy @name)
 
-      numArgs = countArgs (Proxy :: Proxy rep)
+    numArgs = countArgs (Proxy @rep)
 
-      readArguments args =
-        case numArgs of
-          Left a -> pure a
-          Right 1 | opts.unwrapSingleArguments -> do
-            { result, rest } <- decodeArgs opts 0 (List.singleton args)
-            unless (List.null rest) $
-              fail (ForeignError "Expected a single argument")
-            pure result
-          Right n -> do
-            vals <- readArray args
-            { result, rest } <- decodeArgs opts 0 (List.fromFoldable vals)
-            unless (List.null rest) $
-              fail (ForeignError ("Expected " <> show n <> " constructor arguments"))
-            pure result
+    readArguments args =
+      case numArgs of
+        Left a -> pure a
+        Right 1 | opts.unwrapSingleArguments -> do
+          { result, rest } <- decodeArgs opts 0 (List.singleton args)
+          unless (List.null rest) $
+            fail (ForeignError "Expected a single argument")
+          pure result
+        Right n -> do
+          vals <- readArray args
+          { result, rest } <- decodeArgs opts 0 (List.fromFoldable vals)
+          unless (List.null rest) $
+            fail (ForeignError ("Expected " <> show n <> " constructor arguments"))
+          pure result
 
-instance genericEncodeConstructor
-  :: (IsSymbol name, GenericEncodeArgs rep)
-  => GenericEncode (Constructor name rep) where
+instance genericEncodeConstructor ::
+  ( IsSymbol name
+  , GenericEncodeArgs rep
+  ) =>
+  GenericEncode (Constructor name rep) where
   encodeOpts opts (Constructor args) =
-      if opts.unwrapSingleConstructors
-        then maybe (unsafeToForeign {}) unsafeToForeign (encodeArgsArray args)
-        else case opts.sumEncoding of
-               TaggedObject { tagFieldName, contentsFieldName, constructorTagTransform } ->
-                 unsafeToForeign (Object.singleton tagFieldName (unsafeToForeign $ constructorTagTransform ctorName)
-                           `Object.union` maybe Object.empty (Object.singleton contentsFieldName) (encodeArgsArray args))
+    if opts.unwrapSingleConstructors then maybe (unsafeToForeign {}) unsafeToForeign (encodeArgsArray args)
+    else case opts.sumEncoding of
+      TaggedObject { tagFieldName, contentsFieldName, constructorTagTransform } ->
+        unsafeToForeign
+          ( Object.singleton tagFieldName (unsafeToForeign $ constructorTagTransform ctorName)
+              `Object.union` maybe Object.empty (Object.singleton contentsFieldName) (encodeArgsArray args)
+          )
     where
-      ctorName = reflectSymbol (SProxy :: SProxy name)
+    ctorName = reflectSymbol (Proxy @name)
 
-      encodeArgsArray :: rep -> Maybe Foreign
-      encodeArgsArray = unwrapArguments <<< List.toUnfoldable <<< encodeArgs opts
+    encodeArgsArray :: rep -> Maybe Foreign
+    encodeArgsArray = unwrapArguments <<< List.toUnfoldable <<< encodeArgs opts
 
-      unwrapArguments :: Array Foreign -> Maybe Foreign
-      unwrapArguments [] = Nothing
-      unwrapArguments [x] | opts.unwrapSingleArguments = Just x
-      unwrapArguments xs = Just (unsafeToForeign xs)
+    unwrapArguments :: Array Foreign -> Maybe Foreign
+    unwrapArguments [] = Nothing
+    unwrapArguments [ x ] | opts.unwrapSingleArguments = Just x
+    unwrapArguments xs = Just (unsafeToForeign xs)
 
-instance genericDecodeSum
-  :: (GenericDecode a, GenericDecode b)
-  => GenericDecode (Sum a b) where
+instance genericDecodeSum ::
+  ( GenericDecode a
+  , GenericDecode b
+  ) =>
+  GenericDecode (Sum a b) where
   decodeOpts opts f = Inl <$> decodeOpts opts' f <|> Inr <$> decodeOpts opts' f
     where
-      -- Reuse the unwrapSingleConstructors flag, since we cannot have a single
-      -- constructor at this point anyway.
-      opts' = opts { unwrapSingleConstructors = false }
+    -- Reuse the unwrapSingleConstructors flag, since we cannot have a single
+    -- constructor at this point anyway.
+    opts' = opts { unwrapSingleConstructors = false }
 
-instance genericEncodeSum
-  :: (GenericEncode a, GenericEncode b)
-  => GenericEncode (Sum a b) where
+instance genericEncodeSum ::
+  ( GenericEncode a
+  , GenericEncode b
+  ) =>
+  GenericEncode (Sum a b) where
   encodeOpts opts (Inl a) = encodeOpts (opts { unwrapSingleConstructors = false }) a
   encodeOpts opts (Inr b) = encodeOpts (opts { unwrapSingleConstructors = false }) b
 
@@ -397,7 +407,7 @@ instance genericCountArgsProduct
   :: (GenericCountArgs a, GenericCountArgs b)
   => GenericCountArgs (Product a b) where
   countArgs _ =
-    case countArgs (Proxy :: Proxy a), countArgs (Proxy :: Proxy b) of
+    case countArgs (Proxy @a), countArgs (Proxy @b) of
       Left a , Left b  -> Left (Product a b)
       Left _ , Right n -> Right n
       Right n, Left _  -> Right n

@@ -1,3 +1,4 @@
-exports['null'] = null;
-
-exports['undefined'] = undefined;
+export default {
+  'null': null,
+  'undefined': undefined,
+};
