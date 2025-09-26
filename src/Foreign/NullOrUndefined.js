@@ -1,4 +1,2 @@
-export default {
-  'null': null,
-  'undefined': undefined,
-};
+export const _null = null;
+export const _undefined = undefined;
