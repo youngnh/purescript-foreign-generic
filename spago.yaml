@@ -1,0 +1,20 @@
+package:
+  name: foreign-generic
+  dependencies:
+    - console
+    - effect
+    - exceptions
+    - foreign
+    - foreign-object
+    - identity
+    - ordered-collections
+    - prelude
+    - record
+  test:
+    main: Test.Main
+    dependencies:
+      - assert
+workspace:
+  packageSet:
+    registry: 66.6.1
+  extraPackages: {}
